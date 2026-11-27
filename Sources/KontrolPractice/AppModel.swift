@@ -123,6 +123,9 @@ final class AppModel: ObservableObject {
            MIDIInput.availableSources().contains(where: { $0.name.lowercased().contains("kontrol") }) {
             lightBackend = .niService
         }
+        if let path = LaunchSong.path(arguments: CommandLine.arguments, environment: env) {
+            openMIDIFile(URL(fileURLWithPath: path))
+        }
         if env["KONTROL_SNAPSHOT_DEMO"] != nil {
             selectedSongID = "sample-2"
             showPreview = true

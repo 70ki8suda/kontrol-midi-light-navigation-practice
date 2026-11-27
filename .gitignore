@@ -8,3 +8,10 @@ DerivedData/
 docs/superpowers/
 dosc/superpowers/
 *.log
+# Personal songs / scores (sheet music, converted MIDI, MusicXML) must never be published.
+/LocalSongs/
+*.pdf
+*.musicxml
+*.mxl
+/*.mid
+/*.midi

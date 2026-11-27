@@ -66,6 +66,16 @@ swift run KontrolPractice          # アプリを起動
 ./scripts/build-app.sh && open "dist/Kontrol Practice.app"
 ```
 
+**手持ちのMIDIファイルを読み込む方法**（どれでも同じ曲として読み込まれます）
+
+```sh
+swift run KontrolPractice "/path/to/song.mid"                    # 起動引数で渡す
+KONTROL_MIDI_FILE="/path/to/song.mid" swift run KontrolPractice   # 環境変数で渡す
+open -a "dist/Kontrol Practice.app" "/path/to/song.mid"          # .app で開く（Finderの「このアプリケーションで開く」も可）
+```
+
+アプリ内の「MIDIファイルを開く…」からも読み込めます。練習は自動では始まらないので、「開始」を押してください。個人の譜面や変換したMIDIは `LocalSongs/` に置くか、リポジトリの外に置いてください。`.gitignore` で PDF / MusicXML / ルート直下の `.mid` を除外しています。
+
 **実機で使うときの注意**
 - 練習中は **Komplete Kontrol（アプリ・プラグイン）と、NI連携しているDAWを終了してください**。LEDの「フォーカス」を奪い合うため、光らなくなります。Komplete Kontrol はウィンドウなしでも動いていることがあるので、アクティビティモニタで確認してください。
 - 鍵盤のオクターブシフトは 0 のまま使ってください。シフトしたときのLED位置は未確認です。
