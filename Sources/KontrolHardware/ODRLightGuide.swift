@@ -15,14 +15,17 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
         public var appVersion: String
         public var timeout: TimeInterval
         public var keepAliveInterval: TimeInterval
+        /// Minimum pause after a failed connection attempt before trying again.
+        public var retryInterval: TimeInterval
         /// Pick a specific device; otherwise S61 MK3 is preferred, then any MK3.
         public var serial: String?
 
-        public init(socketPath: String = ODRProtocol.socketPath, appVersion: String = "0.1.0", timeout: TimeInterval = 2, keepAliveInterval: TimeInterval = 1, serial: String? = nil) {
+        public init(socketPath: String = ODRProtocol.socketPath, appVersion: String = "0.1.0", timeout: TimeInterval = 2, keepAliveInterval: TimeInterval = 1, retryInterval: TimeInterval = 3, serial: String? = nil) {
             self.socketPath = socketPath
             self.appVersion = appVersion
             self.timeout = timeout
             self.keepAliveInterval = keepAliveInterval
+            self.retryInterval = retryInterval
             self.serial = serial
         }
     }
@@ -41,6 +44,7 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var statusHandler: (@Sendable (LightGuideStatus) -> Void)?
     private var lastStatus: LightGuideStatus = .stopped
+    private var lastConnectFailure: Date?
     private let log: @Sendable (String) -> Void
 
     public init(configuration: Configuration = Configuration(), log: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -130,7 +134,9 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
     }
 
     private func keepAlive() {
-        if socket == nil { connectIfNeeded() } else { flush() }
+        guard socket == nil else { return flush() }
+        if let failed = lastConnectFailure, Date().timeIntervalSince(failed) < configuration.retryInterval { return }
+        connectIfNeeded()
     }
 
     private func flush() {
@@ -161,10 +167,12 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
             socket = sock
             helloInfo = info
             device = dev
+            lastConnectFailure = nil
             startDraining(sock)
             setStatus(.connected("\(dev.model?.displayName ?? dev.product) (service \(info.agentVersion.split(separator: ",").first.map(String.init) ?? info.agentVersion))"))
             flush() // overwrite whatever the previous client left lit
         } catch {
+            lastConnectFailure = Date()
             setStatus(.unavailable("\(error)"))
         }
     }

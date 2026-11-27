@@ -194,6 +194,19 @@ private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) -> 
         client.shutdown()
     }
 
+    @Test func failedConnectionsAreRetriedWithBackoff() throws {
+        let service = try FakeODRService()
+        service.devices = [] // service up, keyboard unplugged
+        defer { service.stop() }
+        let client = ODRLightGuide(configuration: .init(socketPath: service.path, timeout: 1, keepAliveInterval: 0.05, retryInterval: 0.5))
+        client.start()
+        usleep(1_000_000)
+        client.shutdown()
+        let hellos = service.messages.filter { $0.value[2] == .string("instance_hello") }.count
+        // ~1 s with 0.5 s backoff: about 3 attempts, not ~20 (one per keep-alive tick).
+        #expect(hellos >= 2 && hellos <= 4)
+    }
+
     @Test func rapidUpdatesAreCoalesced() throws {
         let service = try FakeODRService()
         defer { service.stop() }
