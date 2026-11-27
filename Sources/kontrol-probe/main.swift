@@ -64,6 +64,8 @@ final class TerminalSession: @unchecked Sendable {
     var input: MIDIInput?
     let sound: SoundEngine?
     var lastLightTime = Date()
+    var hadInput = false
+    var lightStarted = false
     let onFinish: () -> Void
 
     init(song: PracticeSong, options: PracticeOptions, simulate: Bool, source: String?, sound: Bool, onFinish: @escaping () -> Void) {
@@ -86,9 +88,14 @@ final class TerminalSession: @unchecked Sendable {
             do {
                 let midi = try MIDIInput(clientName: "kontrol-probe")
                 midi.onSourcesChanged = { [weak self] all, connected in
-                    log("MIDI sources: \(all.map(\.name)) — listening to: \(connected.map(\.name))")
-                    // A re-appearing keyboard usually means it was re-plugged: refresh the LED session too.
-                    if !connected.isEmpty { self?.lightGuide.reconnect() }
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        log("MIDI sources: \(all.map(\.name)) — listening to: \(connected.map(\.name))")
+                        // Only a keyboard coming back (re-plug / wake) needs a fresh LED session;
+                        // unrelated ports appearing (e.g. a DAW's virtual port) must not churn it.
+                        if !self.hadInput && !connected.isEmpty && self.lightStarted { self.lightGuide.reconnect() }
+                        self.hadInput = !connected.isEmpty
+                    }
                 }
                 midi.onMessage = { [weak self] message, source in
                     self?.sound?.play(message)
@@ -113,6 +120,7 @@ final class TerminalSession: @unchecked Sendable {
     }
 
     func begin() {
+        lightStarted = true
         lightGuide.start()
         engine.start()
         render(reason: "start")
