@@ -30,7 +30,7 @@
 - **停止・終了時の消灯**: アプリを終了するとLEDをすべて消し、鳴っている音も止めます。
 - **自作サンプル曲4曲**: スケール、同音連打、両手の和音、オリジナルのワルツ。すべてコードから生成しており、著作権のある曲は含んでいません。
 
-## 動作確認状況（2026-11-27）
+## 動作確認状況（2026-11-28）
 
 確認環境: macOS 26.6 / Apple Swift 6.1.2 (Command Line Tools) / Kontrol S61 MK3 / NIHardwareConnectionService 2.1.5 (R14)
 
@@ -41,12 +41,12 @@
 | CoreMIDI入力（仮想ソース） | ✅ 自動テスト済み（受信順序、和音、抜き差し後の再接続） |
 | 実機S61 MK3 のMIDIポート検出 | ✅ `KONTROL S61 MK3 Main / DAW / Ext` を検出 |
 | 実機NIサービスへの hello / シンボル表の取得 | ✅ 必要な4シンボルを名前で解決できた |
-| 実機への `connect_device` と LED 送信 | ✅ 接続できた。サービスも落ちなかった。⚠️ ただし白（0x44）を含むフレームは、サービスに丸ごと拒否されていた（下記） |
-| **白（打鍵済みの鍵）を含むフレーム** | 🔧 **修正済み・実機目視は未確認**: 旧版は白を `0x44` で送っていた。サービスの色表（`NI::NHL2::LEDColor`、バイナリから読み取り: 0〜16、30 Grey、31 White）に色番号17は無い。そのためフレーム全体が `Arguments cannot be parsed` で捨てられ、キーボードは直前のフレームを表示し続けていた（NIサービスのログで469件以上を確認。いずれも0x44〜0x47を含むフレーム）。白を `0x7C`（31）に修正し、全色がこの表に入ることをテストで固定した |
+| 実機への `connect_device` と LED 送信 | ✅ 接続できた。サービスも落ちなかった。旧版では白（0x44）を含むフレームがサービスに丸ごと拒否されていた（下の行で修正済み） |
+| **白（打鍵済みの鍵）を含むフレーム** | ✅ **修正済み**（2026-11-28 のセッションでは、白の薄い表示 `0x7D`（= `0x7C` + 強度bit 1）を含むフレームもサービスの拒否0件。白の見え方そのものは個別には目視確認していない）: 旧版は白を `0x44` で送っていた。サービスの色表（`NI::NHL2::LEDColor`、バイナリから読み取り: 0〜16、30 Grey、31 White）に色番号17は無い。そのためフレーム全体が `Arguments cannot be parsed` で捨てられ、キーボードは直前のフレームを表示し続けていた（NIサービスのログで469件以上を確認。いずれも0x44〜0x47を含むフレーム）。白を `0x7C`（31）に修正し、全色がこの表に入ることをテストで固定した |
 | **LED送信中も鍵盤のMIDI入力が届くか** | ✅ **実機で確認**（`kontrol-probe scale`: 実際の打鍵で C4→D4→…→C5 の8ステップを完走。LED接続を保ったまま31回の打鍵がすべて届き、終了時に消灯） |
 | **基本の点灯移動（青いC4を押すとD4へ移る）** | ✅ **実機で目視確認**（ユーザー報告。ログでも C4→C5 の完走と終了時の消灯を確認） |
 | 白鍵だけの和音（固定6鍵 C3/E3/G3 緑 + C4/E4/G4 青） | ✅ 6鍵とも点灯（目視） |
-| **黒鍵の点灯** | ⚠️ **既知の問題（未解決）**: 黒鍵B♭2/A♯4は送信しても消灯（固定テスト・曲冒頭とも目視）。この時のフレームは白を含まず、サービスに受理されていた（ログにエラー無し）。サービスは受け取った [音番号, 色] をそのままキーボードへ転送しており（`lightguide_observer::model_changed`）、描画はキーボード本体が行う。マニュアルには「Light Guide は Play Assist（Scale）の設定も反映し、スケール外の鍵は消灯する」とある。既定のスケールは C Major で、白鍵だけが点き黒鍵だけが消える今回の現象と一致する。ただし、実機の Scale 状態は読み取り専用では取得できず、**未確認の仮説**。設定は変更していない |
+| **黒鍵の点灯** | ✅ **本体を Keyboard mode・Bank Main・Type Chrom にして Play Assist 画面を離れたら点灯（2026-11-28 実機目視、1曲）**: 以前は黒鍵B♭2/A♯4を送っても消灯していた（固定テスト・曲冒頭とも目視）。そのとき本体の Play Assist では C Major が選択されていた。本体で Keyboard mode・Bank Main・Type Chrom に設定し、Play Assist 画面を離れてから同じ曲を開始した。すると冒頭の緑B♭2と青A4が両方光った（ユーザー目視）。そのセッションのログでは、送信374フレームのうち191フレームが黒鍵を含み、曲は92ステップ目まで進んだ。サービスの拒否は0件だった。C Major の選択状態との競合が強く示唆される。ただし、同じ操作で Keyboard mode への切り替えと画面の移動も行っており、個別には切り分けていない。キーボード内部での原因も確認できていない。他の曲や設定、S49/S88 での常時一致も未確認 |
 | 全色・強度の見え方、同音連打・ペダル、抜き差し | ⏳ 未確認 |
 | S49 / S88 MK3、別バージョンのNIサービス | ❓ 未検証 |
 
@@ -84,6 +84,19 @@ open -a "dist/Kontrol Practice.app" "/path/to/song.mid"          # .app で開�
 - 鍵盤のオクターブシフトは 0 のまま使ってください。シフトしたときのLED位置は未確認です。
 - 既知の制限: NIサービスとの接続処理の途中でアプリを終了したり、ライトの出力先を切り替えたりすると、最大で数秒待たされることがあります（各通信のタイムアウトは2秒です）。
 - このアプリは NI のサービスを停止・再起動しません。SIP の変更、ファームウェアの書き換え、ドライバの差し替えもしません。
+
+### キーボード側の設定（黒鍵を光らせるため）
+
+本体の Play Assist で C Major が選ばれていたときは、黒鍵がアプリの指示どおりに光りませんでした。次の手順で Chromatic（全12音）にしたところ、黒鍵も光りました（S61 MK3、2026-11-28 の1曲で確認）。本体内部での原因は確認していません。
+
+1. 念のため、先に練習アプリを終了します（⌘Q）。アプリは光の操作権（フォーカス）を毎秒取り直します。PLAY ASSIST 画面を表示している間は、操作権がアプリと本体の間で毎秒入れ替わることがログで確認されています。
+2. 本体の **PLAY ASSIST** を押します。
+3. **SHIFT + Button 7（Keyboard）** を押します。画面上のボタンのうち右から2番目です。Scale が Keyboard mode になり、画面右上に鍵盤アイコンが出ます。
+4. Scale のパラメータで **Knob 2（Bank）= Main**、**Knob 3（Type）= Chrom**（chromatic。全鍵がマップされる）にします。
+5. PLAY ASSIST の画面を離れます。
+6. 練習アプリを起動して、Start を押します。
+
+本体の設定はアプリから自動では変更しません。
 
 ## 実機プローブ（CLI）
 
@@ -130,7 +143,7 @@ MK3 の USB デバイスは NIHardwareConnectionService が占有しています
 
 画面の鍵盤と実機に送る光は、同じ1つのフレーム（`LightGuideDisplay` / `PracticeLightSession`）から作ります。練習状態を変える操作はすべて新しいフレームを返し、アプリはそれを画面と実機の両方へ同時に渡します。どちらか一方だけが古い表示のまま残ることはありません。各フレームには連番があり、`KONTROL_DIAG_LOG=/path/to/log` を付けて起動すると、画面に出したフレームと実機へ書き込んだフレームを同じ連番で照合できます。サービスからの通知も同じログに記録されます。
 
-ただし、書き込みに成功しても、キーボードがその通りに表示したとは限りません。上の「黒鍵の点灯」の問題を参照してください。
+ただし、書き込みに成功しても、キーボードがその通りに表示したとは限りません。描画はキーボード本体が行います。本体の Play Assist で C Major が選ばれていたときは、黒鍵が光りませんでした（上の「キーボード側の設定」を参照）。
 
 診断用の読み取りコマンド（`kontrol-probe`）:
 - `inspect <file.mid>`: 曲 → ステップ → 光 → 送信バイトを表示（読み取りのみ）
@@ -175,7 +188,9 @@ A wait-mode practice app for the Komplete Kontrol S61 MK3 on macOS. It lights th
 **How the lights work**
 - The app connects to NIHardwareConnectionService's local socket as a client, the same way NI's own software does. MIDI input keeps working through CoreMIDI.
 - Status: the protocol handshake and LED writes are accepted by the real service (2.1.5 R14) with a connected S61 MK3.
-- Still unverified: whether the LEDs visibly light as intended, and whether key MIDI keeps arriving while they are lit. See [docs/HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md).
+- Verified on an S61 MK3 by eye: lit keys follow your playing while MIDI input keeps arriving. In one song test, chord keys lit, including black keys, after the keyboard settings below. Other songs, settings, and the S49/S88 have not been checked. See [docs/HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md).
+
+**Keyboard-side setting (black keys)**: while C Major was selected in the keyboard's Play Assist, black keys stayed dark. They lit after these steps: as a precaution, quit the practice app; press PLAY ASSIST, then SHIFT + Button 7 (Keyboard); set Knob 2 (Bank) = Main and Knob 3 (Type) = Chrom; leave the Play Assist page; start the app. This strongly suggests a conflict with the selected C Major scale, but the cause inside the firmware has not been confirmed, and the mode switch was not tested separately. The app never changes keyboard settings.
 
 **Run it**
 
