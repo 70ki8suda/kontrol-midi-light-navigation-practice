@@ -105,6 +105,18 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
         }
     }
 
+    /// Non-destructive check: say hello, read the device list and symbol table, then disconnect.
+    /// Does not connect to a device, request focus or change any LED.
+    public static func queryService(socketPath: String = ODRProtocol.socketPath, timeout: TimeInterval = 2) throws -> ODRHelloInfo {
+        let client = ODRLightGuide(configuration: .init(socketPath: socketPath, timeout: timeout))
+        let sock = try UnixSocket.connect(path: socketPath, timeout: timeout)
+        defer { sock.close() }
+        var decoder = ODRFrameDecoder()
+        try sock.writeAll(ODRProtocol.preamble(client.clientID))
+        try sock.writeAll(ODRFrame.encode(ODRProtocol.hello(clientID: client.clientID, appVersion: client.configuration.appVersion)))
+        return try ODRProtocol.parseHelloReply(try client.awaitReply(id: 0, on: sock, decoder: &decoder))
+    }
+
     /// Wait until queued work has been processed (tests and CLI).
     public func sync() { queue.sync {} }
 
@@ -150,7 +162,7 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
             helloInfo = info
             device = dev
             startDraining(sock)
-            setStatus(.connected("\(dev.model?.displayName ?? dev.product) (service \(info.agentVersion))"))
+            setStatus(.connected("\(dev.model?.displayName ?? dev.product) (service \(info.agentVersion.split(separator: ",").first.map(String.init) ?? info.agentVersion))"))
             flush() // overwrite whatever the previous client left lit
         } catch {
             setStatus(.unavailable("\(error)"))

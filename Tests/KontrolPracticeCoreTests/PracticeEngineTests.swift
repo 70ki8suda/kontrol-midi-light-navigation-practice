@@ -174,4 +174,13 @@ private func song(_ steps: [[UInt8]]) -> PracticeSong {
         #expect(engine.position.measure == 1)
         #expect(engine.position.beat == 2)
     }
+
+    @Test func releaseAllForgetsStuckKeysAfterDisconnect() {
+        var engine = PracticeEngine(song: song([[60, 64]]), options: .init(chordMode: .holdTogether))
+        engine.start()
+        _ = engine.handle(.noteOn(pitch: 60, velocity: 90)) // note-off for 60 lost (cable pulled)
+        engine.releaseAll()
+        #expect(engine.handle(.noteOn(pitch: 64, velocity: 90)) == .partial)
+        #expect(engine.handle(.noteOn(pitch: 60, velocity: 90)) == .finished)
+    }
 }

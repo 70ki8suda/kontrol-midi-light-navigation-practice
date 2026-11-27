@@ -125,6 +125,11 @@ public struct PracticeEngine: Sendable {
         }
     }
 
+    /// Forget which keys are held, e.g. after the input device disappeared and note-offs were lost.
+    public mutating func releaseAll() {
+        held.removeAll()
+    }
+
     public mutating func replaceSong(_ newSong: PracticeSong) {
         song = newSong
         reset()

@@ -209,3 +209,16 @@ private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) -> 
         client.shutdown()
     }
 }
+
+@Suite(.serialized) struct ODRQueryTests {
+    @Test func queryServiceListsDevicesWithoutConnectingOrLighting() throws {
+        let service = try FakeODRService()
+        defer { service.stop() }
+        let info = try ODRLightGuide.queryService(socketPath: service.path, timeout: 1)
+        #expect(info.preferredKontrolMK3?.serial == "SERIAL61")
+        usleep(100_000)
+        #expect(service.ledWrites.isEmpty)
+        #expect(service.focusRequests == 0)
+        #expect(!service.messages.contains { $0.value[0] == .uint(0) && $0.value[2]?.intValue == service.symbols.connectDevice })
+    }
+}
