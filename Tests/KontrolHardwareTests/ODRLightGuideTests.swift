@@ -33,13 +33,20 @@ final class FakeODRService: @unchecked Sendable {
     var messages: [(connection: Int, value: MsgPackValue)] { lock.lock(); defer { lock.unlock() }; return _messages }
     var preambles: [[UInt8]] { lock.lock(); defer { lock.unlock() }; return _preambles }
 
-    /// Decoded LED arrays (colour per note) in the order received.
-    var ledWrites: [(connection: Int, colours: [UInt8])] {
+    /// Every decoded LED array (colour per note) in the order received, including ones the real
+    /// service would reject.
+    var allLEDWrites: [(connection: Int, colours: [UInt8])] {
         messages.compactMap { item in
             guard item.value[0] == .uint(2), item.value[1]?.intValue == symbols.setLEDs,
                   case .map(let pairs)? = item.value[2]?[2], let entries = pairs.first?.1.arrayValue else { return nil }
             return (item.connection, entries.map { UInt8($0[1]?.intValue ?? 0) })
         }
+    }
+
+    /// LED arrays the real service would apply. Like NIHardwareConnectionService, a frame containing a
+    /// colour id (`byte >> 2`) outside `NI::NHL2::LEDColor` fails to parse and is dropped as a whole.
+    var ledWrites: [(connection: Int, colours: [UInt8])] {
+        allLEDWrites.filter { $0.colours.allSatisfy { ODRColourTests.serviceLEDColorIDs.contains($0 >> 2) } }
     }
 
     var focusRequests: Int { messages.filter { $0.value[1]?.intValue == symbols.requestFocus }.count }
@@ -297,7 +304,7 @@ private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) -> 
         let info = try ODRLightGuide.queryService(socketPath: service.path, timeout: 1)
         #expect(info.preferredKontrolMK3?.serial == "SERIAL61")
         usleep(100_000)
-        #expect(service.ledWrites.isEmpty)
+        #expect(service.allLEDWrites.isEmpty)
         #expect(service.focusRequests == 0)
         #expect(!service.messages.contains { $0.value[0] == .uint(0) && $0.value[2]?.intValue == service.symbols.connectDevice })
     }

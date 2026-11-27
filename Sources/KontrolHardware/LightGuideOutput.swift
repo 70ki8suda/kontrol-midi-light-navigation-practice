@@ -76,7 +76,12 @@ public final class SimulatedLightGuide: LightGuideOutput, @unchecked Sendable {
 }
 
 /// NI ODR palette: high 6 bits select the colour, low 2 bits the intensity.
-/// Base values come from community reports; the dim variant (`| 0x01`) is unverified on hardware.
+/// The colour id (`byte >> 2`) must be one of the service's `NI::NHL2::LEDColor` values
+/// (NIHardwareConnectionService 2.1.5 R14 binary: 0 Black, 1 Red, 2 Orange, 3 LightOrange, 4 WarmYellow,
+/// 5 Yellow, 6 Lime, 7 Green, 8 Mint, 9 Cyan, 10 Turquoise, 11 Blue, 12 Plum, 13 Violet, 14 Purple,
+/// 15 Magenta, 16 Fuchsia, 30 Grey, 31 White). Any other id makes the service reject the whole frame
+/// ("Arguments cannot be parsed"), so the keyboard silently keeps the previous one.
+/// The dim variant (`| 0x01`) is accepted by the service; how it renders is unverified on hardware.
 public enum ODRColour {
     public static func base(_ hue: GuideColor.Hue) -> UInt8 {
         switch hue {
@@ -87,7 +92,7 @@ public enum ODRColour {
         case .blue: return 0x2C
         case .purple: return 0x34
         case .pink: return 0x38
-        case .white: return 0x44
+        case .white: return 0x7C // LEDColor 31; 0x44 (id 17) does not exist and is rejected
         }
     }
 

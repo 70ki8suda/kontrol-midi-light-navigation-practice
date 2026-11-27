@@ -195,7 +195,24 @@ extension Array where Element == UInt8 {
     @Test func paletteBytesAreTheCommunityVerifiedValues() {
         #expect(ODRColour.byte(for: GuideColor(.blue)) == 0x2C)
         #expect(ODRColour.byte(for: GuideColor(.green)) == 0x1C)
-        #expect(ODRColour.byte(for: GuideColor(.white, bright: false)) == 0x45)
+        #expect(ODRColour.byte(for: GuideColor(.white)) == 0x7C)
+        #expect(ODRColour.byte(for: GuideColor(.white, bright: false)) == 0x7D)
         #expect(ODRColour.byte(for: nil) == 0)
+    }
+
+    /// NIHardwareConnectionService 2.1.5 R14 converts each LED byte by looking `byte >> 2` up in its
+    /// `NI::NHL2::LEDColor` table (read from the service binary: 0 Black … 16 Fuchsia, 30 Grey, 31 White).
+    /// A byte outside that table makes the whole `client_lightguide_set_leds` call fail with
+    /// "Arguments cannot be parsed", and the keyboard keeps showing the previous frame.
+    static let serviceLEDColorIDs: Set<UInt8> = Set(0...16).union([30, 31])
+
+    @Test func everyColourWeSendIsOneTheServiceAccepts() {
+        for hue in GuideColor.Hue.allCases {
+            for bright in [true, false] {
+                let byte = ODRColour.byte(for: GuideColor(hue, bright: bright))
+                #expect(Self.serviceLEDColorIDs.contains(byte >> 2), "\(hue) bright=\(bright) → 0x\(String(byte, radix: 16)) is rejected by the service")
+                #expect(byte >> 2 != 0, "\(hue) must not be Black")
+            }
+        }
     }
 }
