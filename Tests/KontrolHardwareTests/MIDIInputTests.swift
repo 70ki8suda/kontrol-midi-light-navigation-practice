@@ -52,6 +52,10 @@ private func eventually(_ timeout: TimeInterval = 3, _ condition: () -> Bool) ->
     return condition()
 }
 
+// CoreMIDI delivers setup notifications on the run loop that was current when the process first
+// created a MIDI client. Run on the main actor so that is the run loop `eventually` spins
+// (the app and the probe also create their clients on the main thread).
+@MainActor
 @Suite(.serialized) struct MIDIInputTests {
     @Test func receivesNotesFromSelectedVirtualSourceInOrder() throws {
         let name = "Test KONTROL S61 MK3 Main \(UUID().uuidString.prefix(4))"
