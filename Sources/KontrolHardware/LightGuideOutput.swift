@@ -28,10 +28,16 @@ public protocol LightGuideOutput: AnyObject, Sendable {
     func setStatusHandler(_ handler: @escaping @Sendable (LightGuideStatus) -> Void)
     func start()
     func show(_ frame: LightGuideFrame)
+    /// Same as `show(_:)`, tagging the frame so logs can match it with what the screen drew.
+    func show(_ frame: LightGuideFrame, sequence: Int)
     /// Forget the current connection and try again (e.g. after the keyboard was re-plugged).
     func reconnect()
     /// Turn every LED off and release the connection. Blocks briefly so it is safe at app exit.
     func shutdown()
+}
+
+public extension LightGuideOutput {
+    func show(_ frame: LightGuideFrame, sequence: Int) { show(frame) }
 }
 
 /// No hardware: keeps the last frame so the UI or a test can display it.

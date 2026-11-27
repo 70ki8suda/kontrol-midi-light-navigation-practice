@@ -45,6 +45,8 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
     private var statusHandler: (@Sendable (LightGuideStatus) -> Void)?
     private var lastStatus: LightGuideStatus = .stopped
     private var lastConnectFailure: Date?
+    private var lastLoggedFrame: [UInt8] = []
+    private var desiredSequence: Int?
     private let log: @Sendable (String) -> Void
 
     public init(configuration: Configuration = Configuration(), log: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -75,9 +77,14 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
         showRaw(ODRColour.bytes(for: frame))
     }
 
+    public func show(_ frame: LightGuideFrame, sequence: Int) {
+        showRaw(ODRColour.bytes(for: frame), sequence: sequence)
+    }
+
     /// Send raw ODR colour bytes indexed by MIDI note (used by the hardware probe to test palettes).
-    public func showRaw(_ colours: [UInt8]) {
+    public func showRaw(_ colours: [UInt8], sequence: Int? = nil) {
         queue.async {
+            self.desiredSequence = sequence
             self.desired = Array(colours.prefix(128)) + Array(repeating: 0, count: max(0, 128 - colours.count))
             guard !self.flushPending else { return }
             self.flushPending = true
@@ -121,6 +128,30 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
         return try ODRProtocol.parseHelloReply(try client.awaitReply(id: 0, on: sock, decoder: &decoder))
     }
 
+    /// Read-only: hello, then the given `get_*` requests by name with `[uuid, serial]`-style params built by
+    /// `params`. Never connects a device, requests focus or writes LEDs. Returns (name, reply) pairs.
+    public static func readOnlyRequests(_ methods: [String], socketPath: String = ODRProtocol.socketPath, timeout: TimeInterval = 2,
+                                        params: (UUID, ODRDevice?) -> [MsgPackValue]) throws -> (ODRHelloInfo, [(String, MsgPackValue?)]) {
+        let client = ODRLightGuide(configuration: .init(socketPath: socketPath, timeout: timeout))
+        let sock = try UnixSocket.connect(path: socketPath, timeout: timeout)
+        defer { sock.close() }
+        var decoder = ODRFrameDecoder()
+        try sock.writeAll(ODRProtocol.preamble(client.clientID))
+        try sock.writeAll(ODRFrame.encode(ODRProtocol.hello(clientID: client.clientID, appVersion: client.configuration.appVersion)))
+        let info = try ODRProtocol.parseHelloReply(try client.awaitReply(id: 0, on: sock, decoder: &decoder))
+        var results: [(String, MsgPackValue?)] = []
+        for (offset, name) in methods.enumerated() {
+            guard let index = info.symbolNames.firstIndex(of: name), name.hasPrefix("get_") else {
+                results.append((name, nil)); continue
+            }
+            let id = 100 + offset
+            let body = MsgPack.encode(.array([.uint(0), .uint(UInt64(id)), .uint(UInt64(index)), .array(params(client.clientID, info.preferredKontrolMK3))]))
+            try sock.writeAll(ODRFrame.encode(body))
+            results.append((name, try? client.awaitReply(id: id, on: sock, decoder: &decoder)))
+        }
+        return (info, results)
+    }
+
     /// Wait until queued work has been processed (tests and CLI).
     public func sync() { queue.sync {} }
 
@@ -145,6 +176,11 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
             // Focus lapses after idle and is dropped silently, so ask again before every write.
             try socket.writeAll(ODRFrame.encode(ODRProtocol.requestFocus(clientID: clientID, serial: device.serial, symbols: symbols)))
             try socket.writeAll(ODRFrame.encode(ODRProtocol.setLEDs(clientID: clientID, serial: device.serial, colours: desired, symbols: symbols)))
+            if desired != lastLoggedFrame {
+                lastLoggedFrame = desired
+                let lit = desired.enumerated().filter { $0.element != 0 }.map { "\($0.offset)=0x\(String($0.element, radix: 16))" }
+                log("light guide: wrote frame\(desiredSequence.map { " seq=\($0)" } ?? ""), \(lit.count) lit [\(lit.joined(separator: " "))]")
+            }
         } catch {
             dropConnection(reason: "\(error)")
         }
@@ -156,6 +192,7 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
         socket?.close()
         socket = nil
         device = nil
+        lastLoggedFrame = [] // log the frame re-sent after reconnecting
         if running { setStatus(.unavailable(reason)) }
     }
 
@@ -212,12 +249,21 @@ public final class ODRLightGuide: LightGuideOutput, @unchecked Sendable {
 
     /// The service streams notifications to every client; read them so its send buffer never fills.
     private func startDraining(_ sock: UnixSocket) {
+        let names = helloInfo?.symbolNames ?? []
+        let log = self.log
         let thread = Thread { [weak self] in
             sock.setTimeout(0.5)
+            var decoder = ODRFrameDecoder()
             while true {
                 do {
                     let bytes = try sock.readSome()
                     if bytes.isEmpty { break }
+                    // Diagnostics: name what the service announces (e.g. octave / key-mapping changes).
+                    for message in (try? decoder.feed(bytes)) ?? [] where message[0]?.intValue == 2 {
+                        let id = message[1]?.intValue ?? -1
+                        let name = names.indices.contains(id) ? names[id] : "#\(id)"
+                        log("service notify \(name): \(String(String(describing: message[2] ?? .nil).prefix(400)))")
+                    }
                 } catch ODRError.timeout {
                     guard let self else { return }
                     if self.queue.sync(execute: { self.socket !== sock }) { return }

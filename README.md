@@ -44,7 +44,9 @@
 | 実機への `connect_device` と LED 送信 | ✅ サービスが受理し、エラーなし。サービスも落ちなかった |
 | **LED送信中も鍵盤のMIDI入力が届くか** | ✅ **実機で確認**（`kontrol-probe scale`: 実際の打鍵で C4→D4→…→C5 の8ステップを完走。LED接続を保ったまま31回の打鍵がすべて届き、終了時に消灯） |
 | **基本の点灯移動（青いC4を押すとD4へ移る）** | ✅ **実機で目視確認**（ユーザー報告。ログでも C4→C5 の完走と終了時の消灯を確認） |
-| 全色・強度の見え方、和音・同音連打・ペダル、抜き差し、アプリからの実機練習 | ⏳ 未確認 |
+| 白鍵だけの和音（固定6鍵 C3/E3/G3 緑 + C4/E4/G4 青） | ✅ 6鍵とも点灯（目視） |
+| **黒鍵の点灯** | ⚠️ **既知の問題（未解決）**: 黒鍵B♭2/A♯4は送信しても消灯（固定テスト・曲冒頭とも目視）。ただし曲の途中で黒鍵が緑に点灯した報告もあり、条件付きの現象。送信バイトは白鍵と同じ形式で、黒鍵の打鍵MIDI（46）も正常に届く。原因はキーボード側の描画にあるとみて調査中 |
+| 全色・強度の見え方、同音連打・ペダル、抜き差し | ⏳ 未確認 |
 | S49 / S88 MK3、別バージョンのNIサービス | ❓ 未検証 |
 
 実機での確認手順は [docs/HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md) にまとめています。
@@ -122,6 +124,18 @@ MK3 の USB デバイスは NIHardwareConnectionService が占有しています
 この方式では HID の「legacy LED mode」を使いません。legacy LED mode は鍵盤のMIDI入力を止めてしまう問題があるため、避けています。
 
 プロトコルの知識は、コミュニティによる解析報告 [tillt/KompleteSynthesia discussion #29](https://github.com/tillt/KompleteSynthesia/discussions/29) から得ました（関連: [tillt/KompleteSynthesia](https://github.com/tillt/KompleteSynthesia) (MIT)、[mtibke/kontrol-lightguide](https://github.com/mtibke/kontrol-lightguide) (MIT, Linux/HID)）。実装はこのリポジトリで独自に書いたもので、それらのコードは含んでいません。
+
+### 画面とキーボードの光を一致させる仕組み
+
+画面の鍵盤と実機に送る光は、同じ1つのフレーム（`LightGuideDisplay` / `PracticeLightSession`）から作ります。練習状態を変える操作はすべて新しいフレームを返し、アプリはそれを画面と実機の両方へ同時に渡します。どちらか一方だけが古い表示のまま残ることはありません。各フレームには連番があり、`KONTROL_DIAG_LOG=/path/to/log` を付けて起動すると、画面に出したフレームと実機へ書き込んだフレームを同じ連番で照合できます。サービスからの通知も同じログに記録されます。
+
+ただし、書き込みに成功しても、キーボードがその通りに表示したとは限りません。上の「黒鍵の点灯」の問題を参照してください。
+
+診断用の読み取りコマンド（`kontrol-probe`）:
+- `inspect <file.mid>`: 曲 → ステップ → 光 → 送信バイトを表示（読み取りのみ）
+- `light <notes…> [--left …]`: 指定した鍵盤だけを光らせる
+- `listen`: MIDI入力だけを表示（LEDは触らない）
+- `settings`: NIサービスの `get_device_properties` / `get_device_settings` を読む（接続・フォーカス・LED書き込みなし）
 
 ## 開発
 

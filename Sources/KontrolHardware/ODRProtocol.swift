@@ -69,7 +69,6 @@ public struct ODRSymbols: Sendable, Equatable {
     public var requestFocus: Int
     public var setLEDs: Int
     public var midiAddressing: Int
-
     /// Numbers reported for agent 2.0.7 R15, which sends no registry.
     public static let legacy207 = ODRSymbols(connectDevice: 382, requestFocus: 373, setLEDs: 360, midiAddressing: 239)
 }
@@ -79,6 +78,8 @@ public struct ODRHelloInfo: Sendable {
     public var ipcProtocolVersion: String
     public var devices: [ODRDevice]
     public var symbols: ODRSymbols
+    /// Full registry as announced by the service (empty for legacy agents).
+    public var symbolNames: [String] = []
 
     public var preferredKontrolMK3: ODRDevice? {
         let mk3 = devices.filter { $0.model != nil }
@@ -157,7 +158,9 @@ public enum ODRProtocol {
         }
 
         let symbols: ODRSymbols
+        var symbolNames: [String] = []
         if let registry = result["symbol_registry"]?.arrayValue {
+            symbolNames = registry.map { $0.stringValue ?? "" }
             let names = registry.map { $0.stringValue ?? "" }
             func index(_ name: String) throws -> Int {
                 guard let i = names.firstIndex(of: name) else { throw ODRError.missingSymbol(name) }
@@ -176,7 +179,8 @@ public enum ODRProtocol {
             agentVersion: result["agent_version"]?.stringValue ?? "?",
             ipcProtocolVersion: result["ipc_protocol_version"]?.stringValue ?? "?",
             devices: devices,
-            symbols: symbols
+            symbols: symbols,
+            symbolNames: symbolNames
         )
     }
 
@@ -189,16 +193,19 @@ public enum ODRProtocol {
     }
 
     /// `colours` is indexed by MIDI note (0...127); missing entries are off.
+    /// The service's `lightguide_mode` has two values: `keybed` (the keyboard draws its own lighting) and
+    /// `client_midi_addressing` (the client supplies `(midi_note, led_value)` pairs). Only the latter lets
+    /// us draw, so the map key is always `client_midi_addressing`.
     public static func setLEDs(clientID: UUID, serial: String, colours: [UInt8], symbols: ODRSymbols) -> [UInt8] {
-        let entries: [MsgPackValue] = (0..<128).map { note in
-            .array([.uint(UInt64(note)), .uint(UInt64(note < colours.count ? colours[note] : 0))])
-        }
+        func colour(_ note: Int) -> UInt8 { colours.indices.contains(note) ? colours[note] : 0 }
+        let field = symbols.midiAddressing
+        let entries: [MsgPackValue] = (0..<128).map { note in .array([.uint(UInt64(note)), .uint(UInt64(colour(note)))]) }
         return MsgPack.encode(.array([
             .uint(2), .uint(UInt64(symbols.setLEDs)),
             .array([
                 .string(clientID.uuidString.lowercased()),
                 .string(serial),
-                .map([(.uint(UInt64(symbols.midiAddressing)), .array(entries))]),
+                .map([(.uint(UInt64(field)), .array(entries))]),
             ]),
         ]))
     }

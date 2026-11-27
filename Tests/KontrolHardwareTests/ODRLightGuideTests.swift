@@ -194,6 +194,73 @@ private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) -> 
         client.shutdown()
     }
 
+    /// Chord end to end: engine lights → frame → bytes the fake service actually receives.
+    @Test func chordLightsEveryUnplayedNoteInTheSentPayload() throws {
+        let service = try FakeODRService()
+        defer { service.stop() }
+        let (client, statuses) = makeClient(service)
+        client.start()
+        #expect(waitUntil { statuses.statuses.contains { $0.isConnected } })
+        let song = PracticeSong(title: "chord", ticksPerQuarter: 480, steps: [
+            PracticeStep(tick: 0, notes: [60, 64, 67].map { PracticeNote(pitch: $0, hand: .right) }),
+            PracticeStep(tick: 480, notes: [PracticeNote(pitch: 72, hand: .right)]),
+        ])
+        var engine = PracticeEngine(song: song)
+        engine.start()
+
+        client.show(LightGuideFrame(lights: engine.lights))
+        #expect(waitUntil {
+            guard let colours = service.ledWrites.last?.colours else { return false }
+            return [60, 64, 67].allSatisfy { colours[$0] == 0x2C }
+        })
+        #expect(service.ledWrites.last!.colours.filter { $0 != 0 }.count == 3)
+
+        // One chord note played: the other two stay as targets, the played one changes colour, no advance.
+        #expect(engine.handle(.noteOn(pitch: 64, velocity: 80)) == .partial)
+        client.show(LightGuideFrame(lights: engine.lights))
+        #expect(waitUntil { service.ledWrites.last?.colours[64] == ODRColour.byte(for: LightPalette().satisfied) })
+        let partial = service.ledWrites.last!.colours
+        #expect(partial[60] == 0x2C && partial[67] == 0x2C)
+        #expect(engine.state == .waiting(step: 0))
+        client.shutdown()
+    }
+
+    /// What the screen shows (the composed frame) must be exactly what reaches the service, in order,
+    /// for every key, black keys included: start → partial chord → next step → stop.
+    @Test func everyComposedFrameReachesTheServiceUnchangedAndInOrder() throws {
+        let service = try FakeODRService()
+        defer { service.stop() }
+        let (client, statuses) = makeClient(service)
+        client.start()
+        #expect(waitUntil { statuses.statuses.contains { $0.isConnected } })
+        client.sync()
+
+        let song = PracticeSong(title: "t", ticksPerQuarter: 480, steps: [
+            PracticeStep(tick: 0, notes: [PracticeNote(pitch: 46, hand: .left), PracticeNote(pitch: 69, hand: .right)]),
+            PracticeStep(tick: 480, notes: [PracticeNote(pitch: 56, hand: .left), PracticeNote(pitch: 63, hand: .right), PracticeNote(pitch: 68, hand: .right)]),
+        ])
+        var engine = PracticeEngine(song: song)
+        var display = LightGuideDisplay()
+        var expected: [[UInt8]] = []
+        func push() {
+            let composed = display.compose(engine: engine)
+            expected.append(ODRColour.bytes(for: composed.frame))
+            client.show(composed.frame, sequence: composed.sequence)
+            client.sync() // one write per composed frame, so the order is observable
+        }
+        engine.start(); push()                                   // B♭2 + A4
+        _ = engine.handle(.noteOn(pitch: 69, velocity: 80)); push() // partial chord
+        _ = engine.handle(.noteOn(pitch: 46, velocity: 80)); push() // next step: A♭3 E♭4 A♭4 (all black)
+        engine.stop(); push()                                     // dark
+
+        #expect(waitUntil { service.ledWrites.count >= expected.count + 1 })
+        let received = Array(service.ledWrites.map(\.colours).suffix(expected.count))
+        #expect(received == expected)
+        #expect(received[0][46] == 0x1C && received[2].filter { $0 != 0 }.count == 3)
+        #expect(received[3].allSatisfy { $0 == 0 })
+        client.shutdown()
+    }
+
     @Test func failedConnectionsAreRetriedWithBackoff() throws {
         let service = try FakeODRService()
         service.devices = [] // service up, keyboard unplugged

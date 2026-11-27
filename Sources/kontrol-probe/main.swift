@@ -25,6 +25,11 @@ func usage() -> Never {
                                            Wait-mode practice in the terminal
       kontrol-probe palette [--seconds N] [--raw 0x2C,0x2D,…]
                                            Show colour samples across the keys
+      kontrol-probe light <notes…> [--left C3,E3] [--raw C#3=1d,…] [--seconds N]
+                                           Light exactly these keys (right colour; --left in left colour)
+      kontrol-probe listen [--seconds N]   Print incoming notes only (no LEDs), e.g. to find the leftmost key
+      kontrol-probe inspect <file.mid|sample:N> [--from N] [--steps N]
+                                           Read-only: steps → lights → bytes that would be sent
       kontrol-probe samples list | samples export <dir>
 
     OPTIONS
@@ -261,6 +266,11 @@ case "status":
                 print("  \(d.product) pid=0x\(String(d.productID, radix: 16)) serial=\(d.serial.prefix(3))… \(d.model.map { "→ \($0.displayName), keys \(NoteName.name($0.keyRange.lowerBound))–\(NoteName.name($0.keyRange.upperBound))" } ?? "")")
             }
             if info.preferredKontrolMK3 == nil { print("No Kontrol MK3 connected (light guide will stay unavailable).") }
+            if let grep = option("--symbols") {
+                let matches = info.symbolNames.enumerated().filter { $0.element.lowercased().contains(grep.lowercased()) }
+                print("Symbols containing '\(grep)' (\(matches.count)):")
+                for (i, name) in matches { print("  \(i) \(name)") }
+            }
         } catch {
             print("Service query failed: \(error)")
         }
@@ -306,6 +316,110 @@ case "palette":
         exit(0)
     }
     RunLoop.main.run()
+
+case "inspect":
+    // Read-only diagnostic: show every layer between the MIDI file and the bytes sent to the service.
+    guard let spec = args.first, !spec.hasPrefix("--") else { usage() }
+    args.removeFirst()
+    let limit = option("--steps").flatMap(Int.init) ?? 12
+    let from = option("--from").flatMap(Int.init) ?? 1
+    if !spec.hasPrefix("sample:") {
+        let file = try MIDIFile(contentsOf: URL(fileURLWithPath: spec))
+        print("SMF format \(file.format), ticksPerQuarter \(file.ticksPerQuarter), notes \(file.notes.count), chord tolerance \(Int(Double(file.ticksPerQuarter) / 24)) ticks")
+        for t in SongBuilder.trackSummaries(for: file) { print("  track \(t.index) '\(t.name)' \(t.noteCount) notes hand=\(t.hand.map(\.rawValue) ?? "pitch-split")") }
+        let onsets = Dictionary(grouping: file.notes, by: \.tick)
+        print("  distinct onset ticks \(onsets.count); ticks with ≥2 notes \(onsets.values.filter { $0.count > 1 }.count)")
+    }
+    let song = loadSong(spec)
+    let multi = song.steps.filter { $0.notes.count > 1 }.count
+    print("steps \(song.steps.count); steps with ≥2 notes \(multi); max notes in a step \(song.steps.map(\.notes.count).max() ?? 0)")
+    var engine = PracticeEngine(song: song)
+    engine.start()
+    if from > 1 { engine.seek(to: from - 1) }
+    for _ in 0..<limit {
+        guard case .waiting(let i) = engine.state else { break }
+        let step = song.steps[i]
+        let lights = engine.lights
+        let bytes = ODRColour.bytes(for: LightGuideFrame(lights: lights))
+        let lit = bytes.enumerated().filter { $0.element != 0 }.map { "\(NoteName.name(UInt8($0.offset)))=0x\(String($0.element, radix: 16))" }
+        print(String(format: "step %3d tick %6d", i + 1, step.tick) + "  notes [\(step.notes.map { "\(NoteName.name($0.pitch))\($0.hand == .left ? "L" : "R")" }.joined(separator: " "))]  lights \(lights.count)  payload non-zero \(lit.count): \(lit.joined(separator: " "))")
+        for n in step.notes { engine.handle(.noteOn(pitch: n.pitch, velocity: 80)) }
+    }
+
+case "light":
+    // Light an exact set of keys: right-hand colour for the arguments, left-hand colour for --left.
+    // Example: kontrol-probe light C4 E4 G4 --left C3,E3,G3 --seconds 120
+    let seconds = option("--seconds").flatMap(Double.init) ?? 60
+    let leftNotes = (option("--left") ?? "").split(separator: ",").compactMap { NoteName.parse(String($0)) }
+    let rightNotes = args.compactMap(NoteName.parse)
+    var lights: [UInt8: LightRole] = [:]
+    for p in rightNotes { lights[p] = .target(.right) }
+    for p in leftNotes { lights[p] = .target(.left) }
+    let frame = LightGuideFrame(lights: lights)
+    var bytes = ODRColour.bytes(for: frame)
+    // --raw C#3=1d,D#3=1e : exact colour bytes per note (for palette / intensity experiments)
+    for pair in (option("--raw") ?? "").split(separator: ",") {
+        let kv = pair.split(separator: "=")
+        guard kv.count == 2, let p = NoteName.parse(String(kv[0])), let v = UInt8(kv[1].replacingOccurrences(of: "0x", with: ""), radix: 16) else { continue }
+        bytes[Int(p)] = v
+    }
+    log("sending 128-entry frame, non-zero: " + bytes.enumerated().filter { $0.element != 0 }.map { "\(NoteName.name(UInt8($0.offset)))=0x\(String($0.element, radix: 16))" }.joined(separator: " "))
+    let guide = ODRLightGuide(log: { log($0) })
+    guide.setStatusHandler { log("light guide status: \($0)") }
+    guide.start()
+    guide.showRaw(bytes)
+    for sig in [SIGINT, SIGTERM] {
+        signal(sig, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+        src.setEventHandler { guide.shutdown(); log("LEDs off"); exit(130) }
+        src.resume()
+        signalSources.append(src)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { guide.shutdown(); log("done; LEDs off"); exit(0) }
+    RunLoop.main.run()
+
+case "listen":
+    // MIDI only (never touches LEDs): print every note so key positions / octave shift can be read off.
+    let seconds = option("--seconds").flatMap(Double.init) ?? 120
+    do {
+        let midi = try MIDIInput(clientName: "kontrol-probe listen")
+        midi.onSourcesChanged = { _, connected in log("listening to: \(connected.map(\.name))") }
+        midi.onMessage = { message, source in
+            if case .noteOn(_, let p, let v) = message { log("note-on \(NoteName.name(p)) (\(p)) vel \(v) from \(source.name)") }
+        }
+        midi.selection = .auto
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+        withExtendedLifetime(midi) { RunLoop.main.run() }
+    } catch {
+        print("MIDI unavailable: \(error)")
+    }
+
+case "settings":
+    // Read-only: ask the service for device properties/settings (no connect, no focus, no LEDs).
+    func named(_ v: MsgPackValue, _ names: [String]) -> MsgPackValue {
+        switch v {
+        case .array(let a): return .array(a.map { named($0, names) })
+        case .map(let pairs):
+            return .map(pairs.map { k, val in
+                if let i = k.intValue, names.indices.contains(i) { return (.string(names[i]), named(val, names)) }
+                return (k, named(val, names))
+            })
+        default: return v
+        }
+    }
+    do {
+        let (info, results) = try ODRLightGuide.readOnlyRequests(["get_devices", "get_device_properties", "get_device_settings"]) { uuid, device in
+            [.string(uuid.uuidString.lowercased())] + (device.map { [.string($0.serial)] } ?? [])
+        }
+        for (name, reply) in results {
+            guard let reply else { print("\(name): no reply"); continue }
+            var text = named(reply, info.symbolNames).description
+            if let serial = info.preferredKontrolMK3?.serial { text = text.replacingOccurrences(of: serial, with: "<serial>") }
+            print("\(name): \(text.prefix(4000))")
+        }
+    } catch {
+        print("settings query failed: \(error)")
+    }
 
 case "samples":
     switch args.first {

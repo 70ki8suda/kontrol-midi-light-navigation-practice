@@ -1,4 +1,5 @@
 import Foundation
+import KontrolPracticeCore
 import Testing
 @testable import KontrolHardware
 
@@ -185,5 +186,16 @@ extension Array where Element == UInt8 {
         guard needle.count <= count else { return false }
         for i in 0...(count - needle.count) where Array(self[i..<i + needle.count]) == needle { return true }
         return false
+    }
+}
+
+
+
+@Suite struct ODRColourTests {
+    @Test func paletteBytesAreTheCommunityVerifiedValues() {
+        #expect(ODRColour.byte(for: GuideColor(.blue)) == 0x2C)
+        #expect(ODRColour.byte(for: GuideColor(.green)) == 0x1C)
+        #expect(ODRColour.byte(for: GuideColor(.white, bright: false)) == 0x45)
+        #expect(ODRColour.byte(for: nil) == 0)
     }
 }

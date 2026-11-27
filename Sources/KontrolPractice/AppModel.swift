@@ -80,11 +80,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var loadError: String?
 
     // Practice
-    @Published private(set) var engine = PracticeEngine(song: PracticeSong(title: "", ticksPerQuarter: 480, steps: []))
-    @Published var chordMode: PracticeOptions.ChordMode = .accumulate { didSet { engine.options.chordMode = chordMode; pushLights() } }
-    @Published var showPreview = false { didSet { engine.options.showNextStepPreview = showPreview; pushLights() } }
+    /// Practice state + the light frame derived from it. Every mutation returns the new frame,
+    /// which `apply` hands to the screen and the hardware together.
+    @Published private(set) var session = PracticeLightSession(song: PracticeSong(title: "", ticksPerQuarter: 480, steps: []))
+    var engine: PracticeEngine { session.engine }
+    @Published var chordMode: PracticeOptions.ChordMode = .accumulate { didSet { applyOptions() } }
+    @Published var showPreview = false { didSet { applyOptions() } }
     @Published private(set) var pressedKeys: Set<UInt8> = []
-    @Published private(set) var flashes: [UInt8: GuideColor] = [:]
+    /// The frame the screen draws: always exactly the last frame sent to the light guide.
+    @Published private(set) var displayed = LightGuideDisplay.Composed(sequence: 0, frame: .off)
     @Published private(set) var lastEvent = ""
 
     // Devices
@@ -107,7 +111,7 @@ final class AppModel: ObservableObject {
     private var baseSong: PracticeSong?
     private var midiFile: MIDIFile?
     private var keyMonitor: Any?
-    private var flashTasks: [UInt8: Task<Void, Never>] = [:]
+    private var flashExpiryTask: Task<Void, Never>?
 
     init() {
         setUpMIDI()
@@ -139,33 +143,31 @@ final class AppModel: ObservableObject {
     var isRunning: Bool { if case .waiting = engine.state { return true } else { return false } }
 
     func start() {
-        engine.start()
-        pushLights()
+        apply(session.start())
     }
 
     func stop() {
-        engine.stop()
-        pushLights()
+        flashExpiryTask?.cancel()
+        apply(session.stop())
     }
 
     func reset() {
-        engine.reset()
-        pushLights()
+        flashExpiryTask?.cancel()
+        apply(session.reset())
     }
 
     func step(by delta: Int) {
-        let target = engine.currentStepIndex + delta
         guard !engine.song.steps.isEmpty else { return }
-        if case .idle = engine.state { engine.start() }
-        if case .finished = engine.state { engine.start() }
-        engine.seek(to: target)
-        pushLights()
+        apply(session.seek(to: engine.currentStepIndex + delta))
     }
 
     func seek(to index: Int) {
-        if case .idle = engine.state { engine.start() }
-        engine.seek(to: index)
-        pushLights()
+        guard !engine.song.steps.isEmpty else { return }
+        apply(session.seek(to: index))
+    }
+
+    private func applyOptions() {
+        apply(session.setOptions(PracticeOptions(chordMode: chordMode, showNextStepPreview: showPreview)))
     }
 
     /// Play the notes the player is waiting on, so they can hear the target.
@@ -187,6 +189,7 @@ final class AppModel: ObservableObject {
 
     /// Entry point for every note, whether from hardware, the on-screen keyboard or the computer keyboard.
     func receive(_ message: MIDIMessage, playSound: Bool) {
+        if diagnostics != nil, message != .other { diag("midi \(message)") }
         if playSound { emitSound(message) }
         switch message {
         case .noteOn(_, let p, _): pressedKeys.insert(p)
@@ -194,11 +197,12 @@ final class AppModel: ObservableObject {
         default: break
         }
         guard let input = message.practiceInput else { return }
-        let result = engine.handle(input)
+        let (result, composed) = session.handle(input)
+        apply(composed)
         switch result {
         case .wrongNote(let p):
             lastEvent = "✗ \(NoteName.name(p))"
-            flash(p)
+            scheduleFlashExpiry()
         case .advanced, .partial:
             lastEvent = ""
         case .finished:
@@ -206,7 +210,6 @@ final class AppModel: ObservableObject {
         case .ignored:
             break
         }
-        pushLights()
     }
 
     private func emitSound(_ message: MIDIMessage) {
@@ -217,24 +220,46 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func flash(_ pitch: UInt8) {
-        flashes[pitch] = palette.wrongNote
-        flashTasks[pitch]?.cancel()
-        flashTasks[pitch] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            self?.flashes[pitch] = nil
-            self?.pushLights()
+    /// Recompose once the earliest flash has expired, so screen and hardware drop it together.
+    private func scheduleFlashExpiry() {
+        flashExpiryTask?.cancel()
+        guard let expiry = session.nextFlashExpiry else { return }
+        let delay = max(0, expiry - Date().timeIntervalSinceReferenceDate) + 0.005
+        flashExpiryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.apply(self.session.refresh())
+            self.scheduleFlashExpiry()
         }
     }
 
-    var frame: LightGuideFrame {
-        LightGuideFrame(lights: engine.lights, palette: palette, flashes: isRunning ? flashes : [:])
+    var frame: LightGuideFrame { displayed.frame }
+
+    /// Hand one composed frame to the screen and to the light guide — the only place either is updated.
+    private func apply(_ composed: LightGuideDisplay.Composed) {
+        displayed = composed
+        if diagnostics != nil {
+            let lit = composed.frame.colors.enumerated().compactMap { i, c in c.map { "\(NoteName.name(UInt8(i)))=0x\(String(ODRColour.byte(for: $0), radix: 16))" } }
+            diag("push seq=\(composed.sequence) state=\(engine.state) step=\(engine.currentStepIndex + 1) lights=\(engine.lights.count) frame=\(lit.count) [\(lit.joined(separator: " "))]")
+        }
+        lightGuide.show(composed.frame, sequence: composed.sequence)
     }
 
-    private func pushLights() {
-        lightGuide.show(frame)
+    // MARK: Diagnostics (KONTROL_DIAG_LOG=/path/to/file)
+
+    private let diagnostics: FileHandle? = {
+        guard let path = ProcessInfo.processInfo.environment["KONTROL_DIAG_LOG"], !path.isEmpty else { return nil }
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return FileHandle(forWritingAtPath: path)
+    }()
+    private let diagStart = Date()
+
+    nonisolated private func diagLine(_ text: String, start: Date, handle: FileHandle?) {
+        guard let handle else { return }
+        handle.write(String(format: "[%8.3f] %@\n", Date().timeIntervalSince(start), text).data(using: .utf8)!)
     }
+
+    private func diag(_ text: String) { diagLine(text, start: diagStart, handle: diagnostics) }
 
     // MARK: Songs
 
@@ -264,17 +289,17 @@ final class AppModel: ObservableObject {
 
     private func rebuildSong() {
         guard let midiFile, let source = songSources.first(where: { $0.id == selectedSongID }) else {
-            engine.replaceSong(PracticeSong(title: "", ticksPerQuarter: 480, steps: []))
-            pushLights()
+            flashExpiryTask?.cancel()
+            apply(session.replaceSong(PracticeSong(title: "", ticksPerQuarter: 480, steps: [])))
             return
         }
         let included = Set(tracks.map(\.index)).subtracting(excludedTracks)
         let song = SongBuilder.build(from: midiFile, title: source.title, options: .init(includedTracks: included))
             .filtered(hands: handChoice.hands)
             .transposed(by: transpose)
-        engine.replaceSong(song)
+        flashExpiryTask?.cancel()
+        apply(session.replaceSong(song))
         lastEvent = ""
-        pushLights()
     }
 
     /// Notes that cannot be lit or played on the connected keyboard.
@@ -295,18 +320,25 @@ final class AppModel: ObservableObject {
     // MARK: Devices
 
     private func switchLightBackend() {
+        diag("light backend → \(lightBackend.rawValue)")
         lightGuide.shutdown()
         let guide: LightGuideOutput
         switch lightBackend {
         case .simulated: guide = SimulatedLightGuide()
-        case .niService: guide = ODRLightGuide(configuration: .init(appVersion: AppInfo.version))
+        case .niService:
+            let handle = diagnostics, start = diagStart
+            let config = ODRLightGuide.Configuration(appVersion: AppInfo.version)
+            guide = ODRLightGuide(configuration: config, log: { [weak self] text in
+                self?.diagLine(text, start: start, handle: handle)
+            })
         }
         guide.setStatusHandler { [weak self] status in
             Task { @MainActor in self?.lightStatus = status }
         }
         lightGuide = guide
         guide.start()
-        pushLights()
+        // A new backend gets the frame the screen is already showing.
+        guide.show(displayed.frame, sequence: displayed.sequence)
     }
 
     func reconnectLights() { lightGuide.reconnect() }
@@ -331,7 +363,7 @@ final class AppModel: ObservableObject {
                     if lostSource {
                         // Note-offs from a vanished device will never arrive.
                         self.pressedKeys.removeAll()
-                        self.engine.releaseAll()
+                        self.apply(self.session.releaseAll())
                         self.sound.allNotesOff()
                     }
                 }
@@ -391,7 +423,8 @@ final class AppModel: ObservableObject {
 
     /// Turns the keyboard dark and silences sound. Called on quit.
     func shutdown() {
-        engine.stop()
+        flashExpiryTask?.cancel()
+        apply(session.stop())
         lightGuide.shutdown()
         sound.allNotesOff()
         sound.stop()
