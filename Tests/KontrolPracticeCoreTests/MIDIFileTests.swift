@@ -38,6 +38,16 @@ import Testing
         #expect(throws: MIDIFileError.self) { try MIDIFile(data: Data(runningStatusFile.prefix(30))) }
     }
 
+    @Test func rejectsSystemRealtimeByteInsteadOfMisparsing() {
+        let bytes: [UInt8] = [
+            0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+            0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, 9,
+            0x00, 0xF8, 60, 100, // clock byte where an event is expected
+            0x00, 0xFF, 0x2F, 0x00, 0x00,
+        ]
+        #expect(throws: MIDIFileError.self) { try MIDIFile(data: Data(bytes)) }
+    }
+
     @Test func rejectsSMPTEDivision() {
         var bytes = runningStatusFile
         bytes[12] = 0xE7; bytes[13] = 0x28

@@ -174,6 +174,8 @@ public struct MIDIFile: Sendable {
             case 0xF0, 0xF7:
                 runningStatus = nil
                 _ = try r.readBytes(try r.readVLQ())
+            case 0xF1...0xFE:
+                throw MIDIFileError.malformed(String(format: "unexpected status 0x%02X in track", status))
             default:
                 runningStatus = status
                 let kind = status & 0xF0

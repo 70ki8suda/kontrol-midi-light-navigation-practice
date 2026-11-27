@@ -12,6 +12,8 @@ public final class MIDIInput: @unchecked Sendable {
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
     private let lock = NSLock()
+    /// Serialises whole refresh passes (CoreMIDI notifications and selection changes can overlap).
+    private let refreshLock = NSLock()
     private var connected: [MIDIEndpointRef: MIDISourceInfo] = [:]
     private var _selection: MIDISourceSelection = .auto
     private var refCons: [UnsafeMutablePointer<Int32>] = []
@@ -31,8 +33,11 @@ public final class MIDIInput: @unchecked Sendable {
             let info = self.connected.values.first { $0.uniqueID == uid } ?? MIDISourceInfo(uniqueID: uid, name: "?")
             self.lock.unlock()
             for packet in list.unsafeSequence() {
+                // Packets are variable length inside the list: read only `wordCount` words in place.
                 let count = min(Int(packet.pointee.wordCount), 64)
-                let words: [UInt32] = withUnsafeBytes(of: packet.pointee.words) { Array($0.bindMemory(to: UInt32.self).prefix(count)) }
+                let offset = MemoryLayout<MIDIEventPacket>.offset(of: \MIDIEventPacket.words) ?? 12
+                let start = UnsafeRawPointer(packet).advanced(by: offset).assumingMemoryBound(to: UInt32.self)
+                let words = Array(UnsafeBufferPointer(start: start, count: count))
                 for message in UMPParser.messages(from: words) { self.onMessage?(message, info) }
             }
         }
@@ -67,25 +72,35 @@ public final class MIDIInput: @unchecked Sendable {
     }
 
     public func refreshConnections() {
+        refreshLock.lock()
+        defer { refreshLock.unlock() }
         var endpoints: [Int32: MIDIEndpointRef] = [:]
         for i in 0..<MIDIGetNumberOfSources() {
             let src = MIDIGetSource(i)
             if src != 0 { endpoints[Self.uniqueID(src)] = src }
         }
         let all = Self.availableSources()
+        // Decide under the lock, but call CoreMIDI outside it: the read callback takes the same lock.
         lock.lock()
         let wanted = Set(_selection.resolve(in: all).map(\.uniqueID))
-        for (endpoint, info) in connected where !wanted.contains(info.uniqueID) || endpoints[info.uniqueID] != endpoint {
+        let current = connected
+        lock.unlock()
+
+        for (endpoint, info) in current where !wanted.contains(info.uniqueID) || endpoints[info.uniqueID] != endpoint {
             MIDIPortDisconnectSource(port, endpoint)
-            connected[endpoint] = nil
+            lock.lock(); connected[endpoint] = nil; lock.unlock()
         }
         for uid in wanted {
-            guard let endpoint = endpoints[uid], connected[endpoint] == nil, let info = all.first(where: { $0.uniqueID == uid }) else { continue }
+            guard let endpoint = endpoints[uid], current[endpoint] == nil, let info = all.first(where: { $0.uniqueID == uid }) else { continue }
+            // Freed only in deinit so an in-flight callback never sees a dangling refCon.
             let refCon = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
             refCon.initialize(to: uid)
             refCons.append(refCon)
-            if MIDIPortConnectSource(port, endpoint, refCon) == noErr { connected[endpoint] = info }
+            if MIDIPortConnectSource(port, endpoint, refCon) == noErr {
+                lock.lock(); connected[endpoint] = info; lock.unlock()
+            }
         }
+        lock.lock()
         let now = Array(connected.values).sorted { $0.name < $1.name }
         lock.unlock()
         onSourcesChanged?(all, now)

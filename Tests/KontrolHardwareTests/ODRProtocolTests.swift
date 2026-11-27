@@ -42,6 +42,13 @@ import Testing
         #expect(try d2.decode() == .array(names))
     }
 
+    @Test func deeplyNestedInputIsRejectedNotCrashing() {
+        var d = MsgPackDecoder([UInt8](repeating: 0x91, count: 100_000) + [0xC0])
+        #expect(throws: MsgPackError.tooDeep) { try d.decode() }
+        var ok = MsgPackDecoder([UInt8](repeating: 0x91, count: 10) + [0xC0])
+        #expect((try? ok.decode()) != nil)
+    }
+
     @Test func truncatedInputThrows() {
         var d = MsgPackDecoder([0x92, 0x01])
         #expect(throws: MsgPackError.self) { try d.decode() }

@@ -75,6 +75,7 @@ public indirect enum MsgPackValue: Sendable, Equatable, CustomStringConvertible 
 public enum MsgPackError: Error, Equatable {
     case truncated
     case unsupportedType(UInt8)
+    case tooDeep
 }
 
 public enum MsgPack {
@@ -138,6 +139,9 @@ public enum MsgPack {
 public struct MsgPackDecoder {
     private let bytes: [UInt8]
     private var offset = 0
+    private var depth = 0
+    /// Real messages nest a handful of levels; this stops hostile input from exhausting the stack.
+    public static let maxDepth = 64
 
     public init(_ bytes: [UInt8]) { self.bytes = bytes }
 
@@ -203,6 +207,9 @@ public struct MsgPackDecoder {
     }
 
     private mutating func array(_ n: Int) throws -> MsgPackValue {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth <= Self.maxDepth else { throw MsgPackError.tooDeep }
         // Each element needs at least one byte; reject impossible counts before allocating.
         guard n <= bytes.count - offset else { throw MsgPackError.truncated }
         var items: [MsgPackValue] = []
@@ -212,6 +219,9 @@ public struct MsgPackDecoder {
     }
 
     private mutating func map(_ n: Int) throws -> MsgPackValue {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth <= Self.maxDepth else { throw MsgPackError.tooDeep }
         guard n * 2 <= bytes.count - offset else { throw MsgPackError.truncated }
         var pairs: [(MsgPackValue, MsgPackValue)] = []
         for _ in 0..<n { pairs.append((try decode(), try decode())) }
